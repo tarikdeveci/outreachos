@@ -259,9 +259,9 @@ if __name__ == "__main__":
     ilanlar = [
         {"firma": "Axel", "rol": "Software Engineer", "yer": "Bellevue, WA", "yayin": "2025-08-12",
          "ilk": "2026-10-04", "kontrol": gun, "link": "https://jobs.ashbyhq.com/Axel/1"},
-        {"firma": "Adaptyv", "rol": "Software Engineer, Backend", "yer": "London", "yayin": "2026-08-26",
+        {"firma": "Adaptyv", "rol": "Software Engineer, Backend", "yer": "Remote (EMEA)", "yayin": "2026-08-26",
          "ilk": "2026-10-05", "kontrol": gun, "link": "https://jobs.ashbyhq.com/adaptyv/2?a=1&b=2"},
-        {"firma": "Stripe", "rol": "New Grad <Engineer>", "yer": "Dublin", "yayin": "2026-10-01",
+        {"firma": "Stripe", "rol": "New Grad <Engineer>", "yer": "Istanbul", "yayin": "2026-10-01",
          "ilk": gun, "kontrol": gun, "link": "https://boards.greenhouse.io/stripe/jobs/5"},
         {"firma": "Eski", "title": "SE (Berlin)", "ilk": "2026-10-04", "link": "https://x.io/j/9"},
         {"firma": "Anima", "rol": "Product Engineer", "yer": "Remote", "yayin": "2025-04-17",
@@ -269,7 +269,7 @@ if __name__ == "__main__":
         {"firma": "Accord", "rol": "Product Manager", "yer": "San Francisco, CA", "yayin": "2026-09-28",
          "ilk": "2026-10-04", "kontrol": gun, "link": "https://jobs.ashbyhq.com/Accord/4"}]
     sira = [v["firma"] for v in ilan_sirasi(ilanlar, gun)]
-    # yeni; taze olanlar konum sırasıyla (Avrupa, belirsiz, ABD); aylardır açık olanlar en sonda
+    # yeni; taze olanlar konum sırasıyla (Türkiye ya da uzaktan, belirsiz, diğer); aylardır açık olanlar en sonda
     assert sira == ["Stripe", "Adaptyv", "Eski", "Accord", "Anima", "Axel"], sira
     pano = {"ats": ilanlar, "kapanan": [{"firma": "Udemy"}], "sayim": Counter(gonderildi=165, gorusme=5)}
     takip = ["GÖRÜŞME: wibbi (2026-10-05): Yaklaşan toplantı — hatırlatma",

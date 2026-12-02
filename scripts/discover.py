@@ -1721,7 +1721,7 @@ def main() -> int:
     # roller alınır: panonun tamamı okunduğu için "açıkça elenmedi" yetmez.
     ats_aday: list = []
     defter = state.get(board.LEDGER_KEY, {})
-    yeni_ilan = [0, 0]       # toplam yeni ilan; içinde konum önceliği 2 olanlar (tavanın yarısı)
+    yeni_ilan = [0]          # bu run'da listeye giren yeni ilan sayısı (tavan)
     goren_pano: set = set()  # aynı pano iki adaydan (acme.io, acme.com) iki kez sayılmasın
     pano_ret = {k: v for k, v in state.get(PANO_RET_KEY, {}).items()
                 if (date.fromisoformat(today) - date.fromisoformat(v)).days < PANO_RET_GUN}
@@ -1747,7 +1747,7 @@ def main() -> int:
         # Defterde bekleyen şirket yeniden elemeye sokulmaz; ilanı tazelenir, tavandan düşmez.
         bilinen = any(board.ledger_key(a) in defter for a in ilanlar)
         if not bilinen:
-            if not jobboard.tavana_sigan(ilanlar, *yeni_ilan, ATS_ADAY_LIMIT):
+            if not jobboard.tavana_sigan(ilanlar, yeni_ilan[0], ATS_ADAY_LIMIT):
                 return ""
             j = drafting.judge(c, site_text)
             if not (j and j.get("uygun")
@@ -1758,9 +1758,8 @@ def main() -> int:
                 return ""
         with lock:
             if not bilinen:
-                ilanlar = jobboard.tavana_sigan(ilanlar, *yeni_ilan, ATS_ADAY_LIMIT)
+                ilanlar = jobboard.tavana_sigan(ilanlar, yeni_ilan[0], ATS_ADAY_LIMIT)
                 yeni_ilan[0] += len(ilanlar)
-                yeni_ilan[1] += sum(jobboard.yer_onceligi(a["yer"]) == 2 for a in ilanlar)
             ats_aday.extend(ilanlar)
         if not ilanlar:
             return ""

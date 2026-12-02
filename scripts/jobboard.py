@@ -3,7 +3,7 @@
 
 Yazılacak adresi olmayan aday eskiden sessizce eleniyordu; oysa sitesinde ilan panosu varsa
 başvuru yolu açıktır. Pano bağlantısı sitede aranır (`find_board`), açık ilanlar panonun
-herkese açık API'sinden okunur (`board_postings`), role uyanlar konum tercihine göre sıralanıp
+herkese açık API'sinden okunur (`board_postings`), role ve konuma (Türkiye ya da uzaktan) uyanlar
 "sen başvur" listesine girer (`board_candidates`, `tavana_sigan`).
 """
 from __future__ import annotations
@@ -16,53 +16,49 @@ from urllib.parse import unquote
 from report import GENERIC_ATS_SEGMENTS
 from tracking import _low
 
-# İlan konumu tercihi. Filtre değil, sıra: hiçbir ilan konumu yüzünden elenmez.
-# "Dublin, CA" gibi ABD şehri Avrupa adıyla karışmasın diye "şehir, EYALET" önce ABD'ye çevrilir
-# (DE bilerek yok: "Berlin, DE" Almanya'dır).
+# İlan konumu filtresi. Kullanıcı TC vatandaşı, AB/ABD çalışma ve oturma izni yok: yalnızca
+# Türkiye'deki ofis ya da Türkiye'den yapılabilen uzaktan ilan alınır. Başka ülkedeki ofis ve
+# başka ülkeye kilitli uzaktan ilan ("Remote (US)", "Remote, Poland") vize ister, elenir.
+# "Dublin, CA" gibi ABD şehri yanlış okunmasın diye "şehir, EYALET" önce ABD'ye çevrilir.
 _YER_EYALET = re.compile(
     r"[^,;/|()]*,\s*(?:AL|AK|AZ|AR|CA|CO|CT|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|"
     r"NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b")
 _YER_BOS = re.compile(       # yer bildirmeyen sözcükler ve harf olmayan her şey
     r"(?<!\w)(?:hybrid|on-?site|in-?office|multiple|various|global|flexible|locations?|tbd|n/a|"
     r"fully|first|friendly|only|ok|or|and)(?!\w)|[\W\d_]+")
-_YER_IYI = re.compile(
-    r"(?<!\w)(?:emea|europe(?:an)?|avrupa|eu|eea|dach|nordics?|benelux|cet|türkiye|turkiye|turkey|tr|"
-    r"istanbul|ankara|izmir|bursa|antalya|kocaeli|united kingdom|uk|gb|(?<!new )england|scotland|"
-    r"(?<!south )wales|ireland|germany|deutschland|france|netherlands|belgium|luxembourg|spain|"
-    r"portugal|italy|switzerland|austria|sweden|norway|denmark|finland|iceland|poland|"
-    r"czech(?:ia| republic)?|slovakia|hungary|romania|bulgaria|greece|croatia|slovenia|serbia|"
-    r"estonia|latvia|lithuania|ukraine|cyprus|malta|london|manchester|edinburgh|glasgow|dublin|"
-    r"berlin|munich|münchen|hamburg|frankfurt|cologne|köln|stuttgart|paris|amsterdam|rotterdam|"
-    r"brussels?|madrid|barcelona|lisbon|porto(?! alegre)|milan|rome|zurich|zürich|geneva|vienna|"
-    r"stockholm|oslo|copenhagen|helsinki|warsaw|krakow|kraków|prague|budapest|bucharest|sofia|"
-    r"athens|tallinn|riga|vilnius|belgrade|zagreb|kyiv)(?!\w)")
+_YER_TR = re.compile(r"(?<!\w)(?:türkiye|turkiye|turkey|tr|istanbul|ankara|izmir|bursa|antalya|"
+                     r"kocaeli)(?!\w)")
+# Ülke değil bölge: Türkiye'yi de kapsayabilir. Uzaktan ilanın yanında geçince ilan açık sayılır.
+_YER_BOLGE = re.compile(r"(?<!\w)(?:emea|europe(?:an)?|avrupa|eu|eea|cet)(?!\w)")
 _YER_UZAK = re.compile(r"(?<!\w)(?:remote|uzaktan|distributed|anywhere|worldwide|work from home)(?!\w)")
 
 
 def yer_onceligi(yer: str) -> int:
-    """İlan konumunun tercih sırası (filtre değil): 0 = Türkiye/Avrupa ya da yere bağlanmamış
-    uzaktan, 1 = konum belirsiz ya da boş, 2 = diğer (ör. ABD şehri, "Remote (US)" gibi
-    başka bir yerle sınırlı uzaktan ilan)."""
+    """İlan konumu: 0 = Türkiye ya da Türkiye'den yapılabilir uzaktan (ülkeye bağlanmamış ya da
+    EMEA/Avrupa gibi bölgeyle sınırlı), 1 = konum belirsiz ya da boş (elenmez, sona kalır),
+    2 = uygun değil: Türkiye dışında ofis ya da başka ülkeye kilitli uzaktan ilan."""
     t = _low(_YER_EYALET.sub(" usa ", yer or ""))
     if not _YER_BOS.sub("", t):
         return 1
-    # Uzaktan ilan, yanında tercih dışı bir yer adı kalmıyorsa tercih edilir.
-    if _YER_IYI.search(t) or (_YER_UZAK.search(t) and not _YER_BOS.sub("", _YER_UZAK.sub("", t))):
+    if _YER_TR.search(t):
+        return 0
+    uzak, bolge = _YER_UZAK.search(t), _YER_BOLGE.search(t)
+    kalan = _YER_BOS.sub("", _YER_BOLGE.sub("", _YER_UZAK.sub("", t)))
+    if (uzak or bolge) and not kalan:       # "Remote", "Remote - Global", "EMEA"
+        return 0
+    if uzak and bolge:                      # "Remote (US or Europe)", "London or Remote (EMEA)"
         return 0
     return 2
 
 
-def tavana_sigan(ilanlar: list, yeni: int, diger: int, tavan: int) -> list:
-    """Run tavanına sığan ilanlar, sıra korunarak. yeni/diger: o ana kadar alınan yeni ilan
-    sayısı ve bunların konum önceliği 2 olanları. Öncelik 2 tavanın en fazla yarısını kullanır
-    (en az 1: küçük tavanda da konum yüzünden tam dışlama olmasın); 0 ve 1 tamamını kullanabilir."""
-    out: list = []
-    for a in ilanlar:
-        d = yer_onceligi(a.get("yer", "")) == 2
-        if yeni + len(out) < tavan and not (d and diger >= max(1, tavan // 2)):
-            out.append(a)
-            diger += d
-    return out
+def konum_uygun(yer: str) -> bool:
+    """İlana Türkiye'den başvurulabilir mi (belirsiz konum elenmez)."""
+    return yer_onceligi(yer) < 2
+
+
+def tavana_sigan(ilanlar: list, yeni: int, tavan: int) -> list:
+    """Run tavanına sığan ilanlar, sıra korunarak (yeni: o ana kadar alınan yeni ilan sayısı)."""
+    return ilanlar[:max(0, tavan - yeni)]
 
 
 PANO_RE = re.compile(
@@ -164,13 +160,15 @@ def baslik(rol: str, yer: str) -> str:
 
 def board_candidates(pano: tuple, get_fn, role_ok, limit: int = 2) -> list[dict]:
     """Panodaki role uyan ilanlar, digest kaydı biçiminde. Şirket başına en fazla `limit`
-    ilan; önce konumu tercih edilenler (`yer_onceligi`), sonra giriş seviyesi olanlar;
+    ilan; Türkiye'den başvurulamayan konum elenir (`konum_uygun`), önce konumu net olanlar,
+    sonra giriş seviyesi olanlar;
     aynı başlığın farklı şehirleri tek kayıt (konumu en uygun olan). Firma adı pano adından
     gelir (arama özetindeki gibi): başvuru onay maili şirketi o adla anar, ilan defteri de
     ilanı o adla kapatır. Konum ayrıca `yer` alanında taşınır; `title` biçimi defter anahtarıdır."""
     firma = unquote(pano[1]).replace("-", " ").title()
     gorulen: set = set()
-    uygun = sorted((x for x in board_postings(pano[0], pano[1], get_fn) if role_ok(x["title"])),
+    uygun = sorted((x for x in board_postings(pano[0], pano[1], get_fn)
+                    if role_ok(x["title"]) and konum_uygun(x["yer"])),
                    key=lambda x: (yer_onceligi(x["yer"]), not GIRIS_SEVIYESI.search(x["title"])))
     uygun = [x for x in uygun if not (x["title"].lower() in gorulen or gorulen.add(x["title"].lower()))]
     return [{"firma": firma, "link": x["link"], "aday": True, "yer": x["yer"], "rol": x["title"],
@@ -258,29 +256,27 @@ def verify_posting(link: str, get_fn) -> dict:
 
 # --------------------------------------------------------------------- self-test
 if __name__ == "__main__":
-    # konum tercihi: 0 uzaktan ya da Türkiye/Avrupa, 1 belirsiz, 2 diğer
+    # konum: 0 Türkiye ya da Türkiye'den yapılabilir uzaktan, 1 belirsiz, 2 vize ister (elenir)
     for y in ("Remote", "Uzaktan", "Fully Remote", "Remote - Global", "Hybrid or Remote",
               "Remote (EMEA)", "Remote, Türkiye", "İstanbul", "Izmir Turkey", "Ankara, TÜRKİYE",
-              "Berlin, DE", "London, United Kingdom", "Hybrid - Amsterdam",
-              "London, UK; New York, NY", "Remote, Canada; Remote, Poland", "Remote (US or Europe)"):
-        assert yer_onceligi(y) == 0, y
+              "Remote - Europe", "EMEA", "Anywhere", "Remote (US or Europe)", "London or Remote (EMEA)",
+              "Berlin, DE; Istanbul, TR", "Hybrid - Istanbul"):
+        assert yer_onceligi(y) == 0 and konum_uygun(y), y
     for y in ("", "  ", "Hybrid", "Multiple Locations", "N/A"):
-        assert yer_onceligi(y) == 1, y
+        assert yer_onceligi(y) == 1 and konum_uygun(y), y
     for y in ("San Francisco, CA", "New York", "New York, New York, USA", "Remote (US)",
               "Remote - United States", "US Remote", "Remote, Singapore", "Austin, TX or Remote",
               "New York or Remote", "Dublin, CA", "Cambridge, MA", "New England", "Milwaukee",
-              "Bangalore, India"):
-        assert yer_onceligi(y) == 2, y
+              "Bangalore, India", "Berlin, DE", "London, United Kingdom", "Hybrid - Amsterdam",
+              "London, UK; New York, NY", "Remote, Canada; Remote, Poland", "Remote - UK",
+              "Madrid", "Munich, Germany", "Copenhagen", "Remote (IN)", "Berlin, Germany (EU)"):
+        assert yer_onceligi(y) == 2 and not konum_uygun(y), y
 
-    # run tavanı: öncelik 2 en fazla yarısını kullanır, 0 ve 1 tamamını; sıra korunur
-    il = [{"title": str(i), "yer": y}
-          for i, y in enumerate(["Austin, TX", "Berlin", "New York", "", "Boston", "Remote"])]
+    # run tavanı: sıra korunur, tavan dolunca kalan alınmaz
+    il = [{"title": str(i), "yer": ""} for i in range(4)]
     sec = lambda *a: [x["title"] for x in tavana_sigan(*a)]              # noqa: E731
-    assert sec(il, 0, 0, 4) == ["0", "1", "2", "3"]                      # 2 ABD (yarı) + 2 öteki, tavan doldu
-    assert sec(il, 0, 0, 5) == ["0", "1", "2", "3", "5"]                 # yarı dolunca ABD atlanır
-    assert sec([il[0]] * 9, 0, 0, 8) == ["0"] * 4 and sec([il[1]] * 9, 0, 0, 8) == ["1"] * 8
-    assert sec(il, 2, 2, 4) == ["1", "3"] and sec(il, 4, 0, 4) == []     # yarı dolu; tavan dolu
-    assert sec(il[:1], 0, 0, 1) == ["0"] and sec(il, 0, 0, 0) == []      # küçük tavanda dışlama yok
+    assert sec(il, 0, 3) == ["0", "1", "2"] and sec(il, 2, 3) == ["0"]
+    assert sec(il, 3, 3) == [] and sec(il, 5, 3) == [] and sec(il, 0, 9) == ["0", "1", "2", "3"]
 
     # find_board: sitedeki pano bağlantısı; jenerik uç nokta ve tekil ilan kısayolu pano değildir
     assert find_board('<a href="https://jobs.ashbyhq.com/acme/123">Careers</a>') == ("ashby", "acme")
@@ -329,19 +325,20 @@ if __name__ == "__main__":
     assert board_postings("lever", "acme", lambda u: None) == []
     assert board_postings("lever", "acme", lambda u: b"<html>404</html>") == []
 
-    # board_candidates: rol filtresi; önce konum tercihi, sonra giriş seviyesi; aynı başlığın
-    # konumu en uygun olanı tek kayıt; şirket başına 2
+    # board_candidates: rol ve konum filtresi (vize isteyen konum elenir); önce konumu net olan,
+    # sonra giriş seviyesi; aynı başlığın konumu uygun olanı tek kayıt; şirket başına 2
     cok = [{"text": t, "hostedUrl": f"https://jobs.lever.co/acme/{i}", "categories": {"location": y}}
-           for i, (t, y) in enumerate([("Software Engineer", "New York, NY"), ("Software Engineer", "Berlin"),
+           for i, (t, y) in enumerate([("Software Engineer", "New York, NY"),
+                                       ("Software Engineer", "Remote (EMEA)"),
                                        ("Senior Software Engineer", ""), ("Account Executive", ""),
                                        ("Junior Data Engineer", "Austin, TX"), ("Backend Engineer", ""),
-                                       ("Junior AI Engineer", "")])]
+                                       ("Junior AI Engineer", ""), ("ML Engineer", "Berlin, Germany")])]
     args = (("lever", "acme-labs"), lambda u: json.dumps(cok).encode(),
             lambda t: "engineer" in t.lower() and "senior" not in t.lower())
     secim = board_candidates(*args, limit=4)
-    assert [a["title"] for a in secim] == ["Software Engineer (Berlin)", "Junior AI Engineer",
-                                           "Backend Engineer", "Junior Data Engineer (Austin, TX)"], secim
-    assert [a["yer"] for a in secim] == ["Berlin", "", "", "Austin, TX"]
+    assert [a["title"] for a in secim] == ["Software Engineer (Remote (EMEA))", "Junior AI Engineer",
+                                           "Backend Engineer"], secim
+    assert [a["yer"] for a in secim] == ["Remote (EMEA)", "", ""]
     assert [a["title"] for a in board_candidates(*args)] == [a["title"] for a in secim[:2]]
     assert all(a["firma"] == "Acme Labs" and a["aday"] for a in secim)
 

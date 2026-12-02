@@ -153,7 +153,8 @@ def dogrula_ilanlar(state: dict, digest: list, dogrula_fn, rol_uygun, today: str
     Kapanan ilan defterde kapanır ve listeye girmez. Açık olanın başlığı, konumu ve yayın
     tarihi kaynağından yazılır: arama sonucunun başlığı çoğu zaman ilanın değil sayfanın adıdır
     ("Careers"), gerçek başlığı role uymayan ilan da kapanır. Doğrulanamayan ilan olduğu gibi
-    kalır. Bugünün ilanlarından açık kalanları döndürür."""
+    kalır. Türkiye dışında ofis ya da başka ülkeye kilitli uzaktan ilan (`jobboard.konum_uygun`)
+    vize ister, o da kapanır. Bugünün ilanlarından açık kalanları döndürür."""
     led = state.setdefault(LEDGER_KEY, {})
 
     def sor(v: dict) -> str:
@@ -164,11 +165,16 @@ def dogrula_ilanlar(state: dict, digest: list, dogrula_fn, rol_uygun, today: str
         if s["durum"] == jobboard.ACIK:
             if s["title"] and not rol_uygun(s["title"]):
                 return f"gerçek başlığı role uymuyor: {s['title'][:80]}"
+            if not jobboard.konum_uygun(s["yer"]):
+                return f"konum Türkiye'den başvuruya uygun değil: {s['yer'][:60]}"
             if s["title"]:
                 v.update(rol=s["title"], yer=s["yer"], title=jobboard.baslik(s["title"], s["yer"]))
             v.update(kontrol=today, yayin=s["yayin"] or v.get("yayin", ""))
         return ""
 
+    for v in led.values():                          # konumu bilinen ve vize isteyen ilan: sormadan kapanır
+        if not v.get("basvuru") and not v.get("kapali") and not jobboard.konum_uygun(v.get("yer", "")):
+            v.update(kapali=today, neden=f"konum Türkiye'den başvuruya uygun değil: {v['yer'][:60]}")
     sirada = sorted((k for k, v in led.items() if not v.get("basvuru") and not v.get("kapali")
                      and v.get("kontrol") != today and v.get("link")),
                     key=lambda k: led[k].get("kontrol", ""))          # en eski kontrol önce
@@ -385,9 +391,9 @@ if __name__ == "__main__":
     G = "https://boards.greenhouse.io/{}/jobs/{}".format
     cevap = {G("udemy", 1): (jobboard.KAPALI, "", "", ""),
              G("figma", 2): (jobboard.ACIK, "Account Executive", "London", "2026-04-17"),
-             G("palantir", 3): (jobboard.ACIK, "Software Engineer, New Grad", "New York, NY", "2025-06-26"),
+             G("palantir", 3): (jobboard.ACIK, "Software Engineer, New Grad", "Remote", "2025-06-26"),
              G("lyft", 4): (jobboard.KAPALI, "", "", ""),
-             G("stripe", 5): (jobboard.ACIK, "Software Engineer", "Dublin", "2026-10-01")}
+             G("stripe", 5): (jobboard.ACIK, "Software Engineer", "Istanbul", "2026-10-01")}
     sorulan = []
 
     def dogrula(link):
@@ -412,8 +418,8 @@ if __name__ == "__main__":
              {"firma": "Acme", "title": "SE (Berlin)", "rol": "SE", "link": G("acme", 9), "aday": True}]
     kalan = dogrula_ilanlar(st3, bugun, dogrula, muh, "2026-10-07")
     led3 = st3[LEDGER_KEY]
-    assert [a["title"] for a in kalan] == ["Software Engineer, New Grad (New York, NY)",
-                                           "Software Engineer (Dublin)", "SE (Berlin)"], kalan
+    assert [a["title"] for a in kalan] == ["Software Engineer, New Grad (Remote)",
+                                           "Software Engineer (Istanbul)", "SE (Berlin)"], kalan
     assert led3["udemy|careers"]["neden"] == "ilan kapanmış"
     assert led3["figma|careers"]["neden"].startswith("gerçek başlığı role uymuyor")
     assert "palantir|software engineer, new grad" in led3 and "palantir|palantir technologies" not in led3
@@ -435,7 +441,7 @@ if __name__ == "__main__":
     led3["acme|se"].update(kapali="2026-10-07", neden="ilan kapanmış")
     assert len(dogrula_ilanlar(st3, [dict(bugun[4])], dogrula, muh, "2026-10-08")) == 1 and "acme|se" not in led3
     # aynı rol yeni linkle yeniden açılınca kapalı kaydın arkasında kalmaz (arama ve defter yolu)
-    cevap[G("stripe", 6)] = (jobboard.ACIK, "Software Engineer", "Dublin", "2026-10-08")
+    cevap[G("stripe", 6)] = (jobboard.ACIK, "Software Engineer", "Istanbul", "2026-10-08")
     led3["stripe|software engineer"].update(kapali="2026-10-08", neden="ilan kapanmış")
     yeniden = dogrula_ilanlar(st3, [{"firma": "Stripe", "title": "Careers", "link": G("stripe", 6)}],
                               dogrula, muh, "2026-10-09")
@@ -445,6 +451,19 @@ if __name__ == "__main__":
     led3["stripe|software engineer"] = {**eski("Stripe", "Software Engineer", 5), "kapali": "2026-10-08"}
     dogrula_ilanlar(st3, [], dogrula, muh, "2026-10-10")
     assert led3["stripe|software engineer"]["link"] == G("stripe", 6) and "stripe|careers" not in led3
+    # vize isteyen konum: doğrulanınca da, defterde konumu zaten yazılıysa da kapanır
+    cevap[G("causa", 7)] = (jobboard.ACIK, "AI Engineer", "Madrid", "2026-10-09")
+    assert dogrula_ilanlar(st3, [{"firma": "Causa", "title": "Careers", "link": G("causa", 7)}],
+                           dogrula, muh, "2026-10-10") == []
+    assert led3["kapali|greenhouse:causa:7"]["neden"].startswith("konum Türkiye'den")
+    led3["complir|ai engineer"] = eski("Complir", "AI Engineer (Copenhagen)", 11, rol="AI Engineer",
+                                       yer="Copenhagen", kontrol="2026-10-11")
+    led3["respan|ml"] = eski("Respan", "ML", 12, yer="Remote (IN)", basvuru="2026-10-05")  # başvuruldu
+    led3["insider|ai"] = eski("Insider", "AI", 13, yer="Istanbul, Turkey", kontrol="2026-10-11")
+    dogrula_ilanlar(st3, [], dogrula, muh, "2026-10-11")
+    assert led3["complir|ai engineer"]["kapali"] == "2026-10-11" and not led3["respan|ml"].get("kapali")
+    b4 = build_board(st3, _iso_ms("2026-10-11"), today="2026-10-11")
+    assert "Insider" in {v["firma"] for v in b4["ats"]} and "Complir" not in {v["firma"] for v in b4["ats"]}
 
     # pano
     b = build_board(st, now, events, {"D1"}, free, "2026-10-04")
