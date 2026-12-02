@@ -114,7 +114,7 @@ def ilan_sirasi(ilanlar: list, day: str) -> list:
     def anahtar(v: dict) -> tuple:
         yas = report.ilan_yasi(v.get("yayin", ""), day)
         return (v.get("ilk") != day and not v.get("yeni"), yas is not None and yas > BAYAT_GUN,
-                jobboard.yer_onceligi(v.get("yer", "")), BAYAT_GUN if yas is None else yas)
+                min(jobboard.yer_onceligi(v.get("yer", "")), 1 if v.get("vize") else 2), BAYAT_GUN if yas is None else yas)
     return sorted(ilanlar, key=anahtar)
 
 
@@ -127,7 +127,7 @@ def _ilan_karti(v: dict, day: str) -> str:
         notu = f"{tarih(v['yayin'])} tarihinde yayınlandı, {yas} gündür açık"
         renk = YESIL[0] if yas <= TAZE_GUN else (SARI[0] if yas > BAYAT_GUN else GRI)
     yeni = (" " + _rozet("YENİ", MAVI)) if v.get("ilk") == day or v.get("yeni") else ""
-    alt = " · ".join(e(x) for x in (v.get("firma"), v.get("yer")) if x)
+    alt = " · ".join(e(x) for x in (v.get("firma"), v.get("yer"), v.get("vize")) if x)
     return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
             f'style="border-top:1px solid {CIZGI}"><tr><td style="padding:11px 8px 11px 0">'
             f'<div style="font-size:15px;font-weight:600;color:{KOYU}">'
@@ -266,11 +266,11 @@ if __name__ == "__main__":
         {"firma": "Eski", "title": "SE (Berlin)", "ilk": "2026-10-04", "link": "https://x.io/j/9"},
         {"firma": "Anima", "rol": "Product Engineer", "yer": "Remote", "yayin": "2025-04-17",
          "ilk": "2026-10-04", "kontrol": gun, "link": "https://jobs.ashbyhq.com/Anima/3"},
-        {"firma": "Accord", "rol": "Product Manager", "yer": "San Francisco, CA", "yayin": "2026-09-28",
+        {"firma": "Accord", "rol": "PM", "yer": "Barcelona", "vize": "ilan vize desteği veriyor", "yayin": "2026-09-28",
          "ilk": "2026-10-04", "kontrol": gun, "link": "https://jobs.ashbyhq.com/Accord/4"}]
     sira = [v["firma"] for v in ilan_sirasi(ilanlar, gun)]
-    # yeni; taze olanlar konum sırasıyla (Türkiye ya da uzaktan, belirsiz, diğer); aylardır açık olanlar en sonda
-    assert sira == ["Stripe", "Adaptyv", "Eski", "Accord", "Anima", "Axel"], sira
+    # yeni; taze olanlar konum sırasıyla (Türkiye ya da uzaktan, belirsiz ya da vize destekli, diğer); bayat en sonda
+    assert sira == ["Stripe", "Adaptyv", "Accord", "Eski", "Anima", "Axel"], sira
     pano = {"ats": ilanlar, "kapanan": [{"firma": "Udemy"}], "sayim": Counter(gonderildi=165, gorusme=5)}
     takip = ["GÖRÜŞME: wibbi (2026-10-05): Yaklaşan toplantı — hatırlatma",
              "YANITLA: gromo (2026-09-27, 10 gündür cevapsız): Re: AI Product Engineer: Dear Tarık",
@@ -295,7 +295,7 @@ if __name__ == "__main__":
                   "Bugün gönderildi (1)", "Yarın gidecek (1)", "Aynı yere ikinci mail engellendi",
                   "daha önce yazıldı", "1 ilan kapanmış ya da role uymuyor", "Mail sağlığı: İZLEME, hard-bounce",
                   "Bekleyen 155 taslak triyajı", "takip: 5 görüşme", "1 sitede adres yok", "%82 uygun",
-                  "LinkedIn: CTO", "seal, contact@seal.run bounce aldı"):
+                  "LinkedIn: CTO", "seal, contact@seal.run bounce aldı", "Barcelona · ilan vize desteği veriyor"):
         assert parca in html, parca
     for yok in ("openworklabs", "İÇERİK HATASI", "—", "<Engineer>", "toplam 6 açık ilan"):   # döküm, ham metin girmez
         assert yok not in html, yok

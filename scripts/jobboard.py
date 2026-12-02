@@ -8,6 +8,7 @@ herkese açık API'sinden okunur (`board_postings`), role ve konuma (Türkiye ya
 """
 from __future__ import annotations
 
+import html
 import json
 import re
 import time
@@ -54,6 +55,54 @@ def yer_onceligi(yer: str) -> int:
 def konum_uygun(yer: str) -> bool:
     """İlana Türkiye'den başvurulabilir mi (belirsiz konum elenmez)."""
     return yer_onceligi(yer) < 2
+
+
+# Yurt dışı ofis ilanı yine alınır: ilan vize/taşınma desteği yazıyor ya da şirket Türkiye bağlantılı
+# (Codeway ilanda vize anmıyor, panoda İstanbul ilanı var). Çalışma izni şartı ikisini de bozar.
+_VIZE_VAR = re.compile(
+    r"visa sponsor|sponsor(?:ship)? (?:for )?(?:your |a |the )?(?:work )?(?:visa|permit)|"
+    r"(?:visa|work permit|immigration) (?:support|assistance|help|process)|relocation "
+    r"(?:support|package|assistance|bonus|allowance|budget|help|costs?|expenses|is (?:provided|covered|offered))|"
+    r"(?:help|support|assist)\w* (?:you )?(?:with )?(?:your )?(?:relocat|visa|work permit)|"
+    r"(?:we|will) (?:offer|provide|cover|sponsor)\w* (?:full |a |your )?(?:relocation|visa)|blue card|"
+    r"vize desteği|vize sponsor|taşınma desteği|relokasyon")
+_VIZE_YOK = re.compile(
+    r"(?<!\w)(?:no|not|unable to|cannot|can't|won't|don't|doesn't|are not able to)\s+(?:\w+\s+){0,4}"
+    r"(?:sponsor|visa|relocat)|without (?:the need (?:for|of) )?(?:\w+ )?sponsorship|"
+    r"sponsorship (?:is )?not (?:available|offered|provided)|"
+    r"(?:must|need to|required to) (?:already )?(?:have|hold|possess|be)\s+(?:\w+\s+){0,3}(?:right to work|"
+    r"work(?:ing)? (?:permit|authori[sz]ation)|eligib\w* to work|authori[sz]ed to work|citizen)|"
+    r"(?:existing|valid|current) (?:\w+ )?(?:right to work|work permit|work authori[sz]ation)")
+_TR_BAG = re.compile(r"(?<!\w)(?:istanbul|türkiye|turkiye|turkey|ankara|izmir|turkish[ -]speaking|"
+                     r"türkçe)(?!\w)")
+
+
+def _duz(s) -> str:
+    """İlan metni (HTML, Greenhouse'ta iki kez kaçışlı) → düz, küçük harf metin."""
+    t = html.unescape(html.unescape(str(s or "")))
+    return _low(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", t))).replace("\u0307", "").strip()
+
+
+def _metin(r: dict) -> str:
+    """Pano satırındaki ilan metni; dört panonun alan adları (açıklama, liste, ek bilgi)."""
+    lst = r.get("lists") if isinstance(r.get("lists"), list) else []
+    return _duz(" ".join([str(r.get(k) or "") for k in ("descriptionPlain", "descriptionHtml", "description",
+                                                       "content", "additionalPlain", "additional")]
+                         + [f"{x.get('text', '')} {x.get('content', '')}" for x in lst if isinstance(x, dict)]))
+
+
+def vize_notu(metin: str, tr_bagli: bool = False) -> str:
+    """Yurt dışı ofis ilanına Türkiye'den başvurmayı mümkün kılan sinyal; yoksa boş."""
+    if _VIZE_YOK.search(metin):
+        return ""
+    return ("ilan vize/taşınma desteği veriyor" if _VIZE_VAR.search(metin) else
+            "Türkiye bağlantılı şirket, taşınma desteği olabilir" if tr_bagli or _TR_BAG.search(metin) else "")
+
+
+def basvurulabilir(yer: str, vize: str = "") -> bool:
+    """Konum uygun ya da ofis yurt dışında ama vize sinyali var (ülkeye kilitli uzaktan ilanda
+    vize işe yaramaz: oraya taşınmak gerekmez, o ülkede oturma izni gerekir)."""
+    return konum_uygun(yer) or (bool(vize) and not _YER_UZAK.search(_low(yer)))
 
 
 def tavana_sigan(ilanlar: list, yeni: int, tavan: int) -> list:
@@ -124,8 +173,8 @@ def _gun(v) -> str:
     return m.group(0) if m else ""
 
 
-def _ilan(r: dict) -> dict:
-    """Bir pano satırı → {title, link, yer, yayin}. Dört panonun alan adları burada birleşir."""
+def _ilan(r: dict, tr_bagli: bool = False) -> dict:
+    """Bir pano satırı → {title, link, yer, yayin, vize}. Dört panonun alan adları burada birleşir."""
     kat = r.get("categories") if isinstance(r.get("categories"), dict) else {}
     yer = r.get("location") or kat.get("location") or \
         " ".join(str(r[k]) for k in ("city", "country") if r.get(k))
@@ -135,11 +184,13 @@ def _ilan(r: dict) -> dict:
             "link": str(r.get("absolute_url") or r.get("hostedUrl") or r.get("jobUrl") or r.get("url") or ""),
             "yer": str(yer or "").strip(),
             "yayin": _gun(r.get("first_published") or r.get("publishedAt") or r.get("published_on")
-                          or r.get("createdAt") or r.get("created_at") or r.get("updated_at"))}
+                          or r.get("createdAt") or r.get("created_at") or r.get("updated_at")),
+            "vize": vize_notu(_metin(r), tr_bagli)}
 
 
 def board_postings(tur: str, ad: str, get_fn) -> list[dict]:
-    """Panonun açık ilanları: [{title, link, yer, yayin}]. get_fn(url) → bytes | None."""
+    """Panonun açık ilanları: [{title, link, yer, yayin, vize, _metin, _no}].
+    get_fn(url) → bytes | None."""
     raw = get_fn(PANO_API[tur].format(ad))
     if not raw:
         return []
@@ -147,10 +198,20 @@ def board_postings(tur: str, ad: str, get_fn) -> list[dict]:
     for r in _satirlar(raw)[0]:
         if not isinstance(r, dict) or r.get("isListed") is False:
             continue
-        ilan = _ilan(r)
+        ilan = {**_ilan(r), "_metin": _metin(r), "_no": str(r.get("id") or r.get("shortcode") or "")}
         if ilan["title"] and ilan["link"].startswith("http"):
             out.append(ilan)
     return out
+
+
+def _gh_metin(ad: str, no: str, get_fn) -> str:
+    """Greenhouse ilanının metni, ilanın kendi ucundan (liste ucu metni vermez)."""
+    try:
+        r = json.loads((get_fn(f"https://boards-api.greenhouse.io/v1/boards/{ad}/jobs/{no}") or b"{}")
+                       .decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return ""
+    return _metin(r) if isinstance(r, dict) else ""
 
 
 def baslik(rol: str, yer: str) -> str:
@@ -159,20 +220,30 @@ def baslik(rol: str, yer: str) -> str:
 
 
 def board_candidates(pano: tuple, get_fn, role_ok, limit: int = 2) -> list[dict]:
-    """Panodaki role uyan ilanlar, digest kaydı biçiminde. Şirket başına en fazla `limit`
-    ilan; Türkiye'den başvurulamayan konum elenir (`konum_uygun`), önce konumu net olanlar,
-    sonra giriş seviyesi olanlar;
-    aynı başlığın farklı şehirleri tek kayıt (konumu en uygun olan). Firma adı pano adından
-    gelir (arama özetindeki gibi): başvuru onay maili şirketi o adla anar, ilan defteri de
-    ilanı o adla kapatır. Konum ayrıca `yer` alanında taşınır; `title` biçimi defter anahtarıdır."""
+    """Panodaki role uyan ilanlar, digest kaydı biçiminde; şirket başına en fazla `limit`.
+    Türkiye'den başvurulamayan konum elenir (`basvurulabilir`; vize sinyalinin sebebi `vize`
+    alanında), önce konumu net olanlar, sonra giriş seviyesi; aynı başlık tek kayıt. Firma adı
+    pano adından gelir: onay maili ve defter ilanı o adla tanır; `title` defter anahtarıdır."""
     firma = unquote(pano[1]).replace("-", " ").title()
+    tum = board_postings(pano[0], pano[1], get_fn)
+    tr_bagli = any(_YER_TR.search(_low(x["yer"])) for x in tum)    # panoda Türkiye ilanı var
+    uygun, detay = [], 0
+    for x in (x for x in tum if role_ok(x["title"])):
+        if not konum_uygun(x["yer"]):
+            if not x["_metin"] and pano[0] == "greenhouse" and x["_no"] and detay < 3:
+                detay += 1
+                x["_metin"] = _gh_metin(pano[1], x["_no"], get_fn)
+            x["vize"] = vize_notu(x["_metin"], tr_bagli)
+            if not basvurulabilir(x["yer"], x["vize"]):
+                continue
+        uygun.append(x)
+    uygun.sort(key=lambda x: (yer_onceligi(x["yer"]) if konum_uygun(x["yer"]) else 0,
+                              not GIRIS_SEVIYESI.search(x["title"])))
     gorulen: set = set()
-    uygun = sorted((x for x in board_postings(pano[0], pano[1], get_fn)
-                    if role_ok(x["title"]) and konum_uygun(x["yer"])),
-                   key=lambda x: (yer_onceligi(x["yer"]), not GIRIS_SEVIYESI.search(x["title"])))
     uygun = [x for x in uygun if not (x["title"].lower() in gorulen or gorulen.add(x["title"].lower()))]
     return [{"firma": firma, "link": x["link"], "aday": True, "yer": x["yer"], "rol": x["title"],
-             "yayin": x["yayin"], "title": baslik(x["title"], x["yer"])}
+             "yayin": x["yayin"], "title": baslik(x["title"], x["yer"]),
+             **({"vize": x["vize"]} if x["vize"] and not konum_uygun(x["yer"]) else {})}
             for x in uygun[:limit]]
 
 
@@ -214,13 +285,13 @@ def ilan_kimligi(link: str) -> str:
 
 
 def verify_posting(link: str, get_fn) -> dict:
-    """İlan hâlâ açık mı, panonun kendi kaydına göre: {durum, title, yer, yayin}.
+    """İlan hâlâ açık mı, panonun kendi kaydına göre: {durum, title, yer, yayin, vize}.
     get_fn(url) → (HTTP kodu, gövde, son URL); kod 0 ağ hatasıdır.
 
     Kapalı demek kanıt ister: ilanın kendi ucu 404 döner ya da sonuna kadar okunan panoda ilan
     yoktur. Ağ hatası, kesilmiş cevap ve tanınmayan site "bilinmiyor" döner; açık bir ilan
     bağlantı sorunu yüzünden listeden düşmesin."""
-    sonuc = {"durum": BILINMIYOR, "title": "", "yer": "", "yayin": ""}
+    sonuc = {"durum": BILINMIYOR, "title": "", "yer": "", "yayin": "", "vize": ""}
     c = ilan_coz(link)
     if not c:
         return {**sonuc, "durum": KAPALI if get_fn(link)[0] in _YOK else BILINMIYOR}
@@ -247,10 +318,12 @@ def verify_posting(link: str, get_fn) -> dict:
     if kod != 200:
         return {**sonuc, "durum": KAPALI if kod in _YOK else BILINMIYOR}
     rows, tam = _satirlar(raw)
+    rows = [r for r in rows if isinstance(r, dict)]
+    tr_bagli = any(_YER_TR.search(_low(_ilan(r)["yer"])) for r in rows)
     for r in rows:
-        if isinstance(r, dict) and no.lower() in (str(r.get("id", "")).lower(),
-                                                  str(r.get("shortcode", "")).lower()):
-            return {**sonuc, "durum": ACIK, **{k: v for k, v in _ilan(r).items() if k != "link"}}
+        if no.lower() in (str(r.get("id", "")).lower(), str(r.get("shortcode", "")).lower()):
+            return {**sonuc, "durum": ACIK,
+                    **{k: v for k, v in _ilan(r, tr_bagli).items() if k != "link"}}
     return {**sonuc, "durum": KAPALI if tam else BILINMIYOR}
 
 
@@ -301,9 +374,10 @@ if __name__ == "__main__":
     gh = {"jobs": [{"title": "Junior Software Engineer", "absolute_url": "https://x.io/j/1",
                     "location": {"name": "Berlin"}, "updated_at": "2026-09-30T03:39:26-04:00",
                     "first_published": "2026-04-17T12:21:54-04:00"}], "meta": {"total": 1}}
-    assert board_postings("greenhouse", "acme", lambda u: json.dumps(gh).encode()) == [
+    assert [{k: v for k, v in p.items() if k[0] != "_"}
+            for p in board_postings("greenhouse", "acme", lambda u: json.dumps(gh).encode())] == [
         {"title": "Junior Software Engineer", "link": "https://x.io/j/1", "yer": "Berlin",
-         "yayin": "2026-04-17"}]
+         "yayin": "2026-04-17", "vize": ""}]
     assert [_gun(v) for v in (1778700315006, "2026-09-01", "2025-07-19T01:53:05.987+00:00", None, "dün")] \
         == ["2026-05-13", "2026-09-01", "2025-07-19", "", ""]
     lv = [{"text": "Backend Engineer", "hostedUrl": "https://jobs.lever.co/acme/1",
@@ -365,7 +439,8 @@ if __name__ == "__main__":
     gh1 = {"title": "Software Engineer, New Grad", "location": {"name": "London"},
            "first_published": "2026-09-07T09:24:28-04:00"}
     v = verify_posting("https://boards.greenhouse.io/acme/jobs/7", ag({"boards/acme/jobs/7": (200, gh1, "")}))
-    assert v == {"durum": ACIK, "title": "Software Engineer, New Grad", "yer": "London", "yayin": "2026-09-07"}
+    assert v == {"durum": ACIK, "title": "Software Engineer, New Grad", "yer": "London", "yayin": "2026-09-07",
+                 "vize": ""}
     for kod, durum in ((404, KAPALI), (410, KAPALI), (0, BILINMIYOR), (429, BILINMIYOR), (503, BILINMIYOR)):
         assert verify_posting("https://boards.greenhouse.io/acme/jobs/7",
                               ag({"jobs/7": (kod, b"", "")}))["durum"] == durum, kod
@@ -398,4 +473,27 @@ if __name__ == "__main__":
     assert verify_posting("https://acme.io/kariyer/7", ag({"kariyer/7": (404, b"", "")}))["durum"] == KAPALI
     assert verify_posting("https://www.linkedin.com/jobs/view/1", ag({"view/1": (999, b"", "")}))["durum"] \
         == BILINMIYOR
+
+    # vize sinyali: açık destek ya da Türkiye bağı; çalışma izni şartı ikisini de bozar
+    for m, n in (("we offer visa sponsorship and relocation support", 1), ("relocation package included", 1),
+                 ("400+ builders across barcelona and i̇stanbul", 2), ("", 0), ("great office in madrid", 0),
+                 ("we are unable to offer visa sponsorship", 0), ("no relocation. teams in istanbul", 0),
+                 ("you must have the right to work in spain. relocation support", 0)):
+        assert vize_notu(_duz(m)) == ["", "ilan vize/taşınma desteği veriyor",
+                                      "Türkiye bağlantılı şirket, taşınma desteği olabilir"][n], m
+    assert vize_notu("", tr_bagli=True) and basvurulabilir("Barcelona", "x") and basvurulabilir("Remote", "")
+    assert not basvurulabilir("Barcelona", "") and not basvurulabilir("Remote (US)", "x")
+    # Codeway gibi: Barcelona ilanı metinde vize anmıyor ama panoda İstanbul ilanı var
+    cw = {"jobs": [{"title": t, "jobUrl": f"https://jobs.ashbyhq.com/cw/{i}", "location": y, "descriptionPlain": d}
+                   for i, (t, y, d) in enumerate([("Data Engineer", "Barcelona", "Hybrid."),
+                                                  ("Growth Manager", "Istanbul", ""),
+                                                  ("ML Engineer", "Madrid", "Must be authorized to work in Spain.")])]}
+    sec = board_candidates(("ashby", "cw"), lambda u: json.dumps(cw).encode(), lambda t: "engineer" in t.lower())
+    assert [(a["rol"], a.get("vize", "")[:7]) for a in sec] == [("Data Engineer", "Türkiye")], sec
+    # Greenhouse listesi metin vermez: yurt dışı ilanın metni kendi ucundan okunur
+    gh2 = {"jobs": [{"id": 5, "title": "AI Engineer", "absolute_url": "https://x.io/5", "location": {"name": "Berlin"}}]}
+    ag2 = {"jobs/5": {"content": "&lt;p&gt;Visa sponsorship available&lt;/p&gt;"}, "jobs": gh2}
+    sec = board_candidates(("greenhouse", "x"), lambda u: json.dumps(next(v for k, v in ag2.items() if k in u)).encode(),
+                           lambda t: True)
+    assert sec[0]["vize"] == "ilan vize/taşınma desteği veriyor", sec
     print("jobboard self-test: OK")

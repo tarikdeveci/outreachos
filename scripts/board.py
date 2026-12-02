@@ -129,7 +129,7 @@ def update_ledger(state: dict, digest: list, today: str, keep_days: int = 30) ->
             a["yeni"] = True
             new += 1
         led[k].update(son=today, link=a["link"],
-                      **{f: a[f] for f in ("rol", "yer", "yayin", "kontrol") if a.get(f)})
+                      **{f: a[f] for f in ("rol", "yer", "yayin", "kontrol", "vize") if a.get(f)})
     now = _iso_ms(today)
     for k, v in list(led.items()):
         desen = None if v.get("basvuru") else firma_deseni(v.get("firma", ""))
@@ -153,8 +153,8 @@ def dogrula_ilanlar(state: dict, digest: list, dogrula_fn, rol_uygun, today: str
     Kapanan ilan defterde kapanır ve listeye girmez. Açık olanın başlığı, konumu ve yayın
     tarihi kaynağından yazılır: arama sonucunun başlığı çoğu zaman ilanın değil sayfanın adıdır
     ("Careers"), gerçek başlığı role uymayan ilan da kapanır. Doğrulanamayan ilan olduğu gibi
-    kalır. Türkiye dışında ofis ya da başka ülkeye kilitli uzaktan ilan (`jobboard.konum_uygun`)
-    vize ister, o da kapanır. Bugünün ilanlarından açık kalanları döndürür."""
+    kalır. Türkiye'den başvurulamayan konum (`jobboard.basvurulabilir`: yurt dışı ofis vize
+    sinyaliyle kalır, ülkeye kilitli uzaktan kalmaz) kapanır. Bugünün açık ilanlarını döndürür."""
     led = state.setdefault(LEDGER_KEY, {})
 
     def sor(v: dict) -> str:
@@ -165,15 +165,19 @@ def dogrula_ilanlar(state: dict, digest: list, dogrula_fn, rol_uygun, today: str
         if s["durum"] == jobboard.ACIK:
             if s["title"] and not rol_uygun(s["title"]):
                 return f"gerçek başlığı role uymuyor: {s['title'][:80]}"
-            if not jobboard.konum_uygun(s["yer"]):
+            vize = s.get("vize") or v.get("vize", "")
+            if not jobboard.basvurulabilir(s["yer"], vize):
                 return f"konum Türkiye'den başvuruya uygun değil: {s['yer'][:60]}"
+            if vize:
+                v["vize"] = vize
             if s["title"]:
                 v.update(rol=s["title"], yer=s["yer"], title=jobboard.baslik(s["title"], s["yer"]))
             v.update(kontrol=today, yayin=s["yayin"] or v.get("yayin", ""))
         return ""
 
-    for v in led.values():                          # konumu bilinen ve vize isteyen ilan: sormadan kapanır
-        if not v.get("basvuru") and not v.get("kapali") and not jobboard.konum_uygun(v.get("yer", "")):
+    for v in led.values():                          # vize isteyen, vize sinyali olmayan ilan: sormadan kapanır
+        if not (v.get("basvuru") or v.get("kapali")
+                or jobboard.basvurulabilir(v.get("yer", ""), v.get("vize", ""))):
             v.update(kapali=today, neden=f"konum Türkiye'den başvuruya uygun değil: {v['yer'][:60]}")
     sirada = sorted((k for k, v in led.items() if not v.get("basvuru") and not v.get("kapali")
                      and v.get("kontrol") != today and v.get("link")),
@@ -204,7 +208,7 @@ def dogrula_ilanlar(state: dict, digest: list, dogrula_fn, rol_uygun, today: str
         elif v and v.get("kapali"):
             continue
         elif v:                                     # defterdeki doğrulanmış ad geçerli
-            a.update({f: v[f] for f in ("firma", "title", "rol", "yer", "yayin", "kontrol")
+            a.update({f: v[f] for f in ("firma", "title", "rol", "yer", "yayin", "kontrol", "vize")
                       if v.get(f)})
         else:
             neden = sor(a)
@@ -284,6 +288,11 @@ def _cell(s) -> str:
     return re.sub(r"\s+", " ", str(s or "")).replace("|", "/").strip()
 
 
+def _vize(v: dict) -> str:
+    """Yurt dışı ilanın neden listede kaldığı: rol hücresine eklenen kısa not."""
+    return f" ({_cell(v['vize'])})" if v.get("vize") else ""
+
+
 def board_markdown(board: dict, today: str) -> str:
     """takip.md: motor her run'da baştan yazar."""
     s = board["sayim"]
@@ -306,7 +315,7 @@ def board_markdown(board: dict, today: str) -> str:
     L += ["", f"## Başvurulacak ilanlar ({len(board['ats'])})", "",
           "Her run'da panonun kendi kaydından doğrulanır; kapanan ilan listeden düşer.", "",
           "| Firma | Rol | Yayın | Son kontrol | Link |", "|---|---|---|---|---|"]
-    L += [f"| {_cell(v.get('firma'))} | {_cell(v.get('title'))} | {v.get('yayin') or '?'} | "
+    L += [f"| {_cell(v.get('firma'))} | {_cell(v.get('title'))}{_vize(v)} | {v.get('yayin') or '?'} | "
           f"{v.get('kontrol') or 'doğrulanamadı'} | {v.get('link', '')} |" for v in board["ats"]]
     if board.get("kapanan"):
         L += ["", f"Bugün listeden düşen {len(board['kapanan'])} ilan: "
@@ -460,10 +469,16 @@ if __name__ == "__main__":
                                        yer="Copenhagen", kontrol="2026-10-11")
     led3["respan|ml"] = eski("Respan", "ML", 12, yer="Remote (IN)", basvuru="2026-10-05")  # başvuruldu
     led3["insider|ai"] = eski("Insider", "AI", 13, yer="Istanbul, Turkey", kontrol="2026-10-11")
+    tr = "Türkiye bağlantılı şirket, taşınma desteği olabilir"           # Codeway: vize sinyali kalır
+    led3["codeway|de"] = eski("Codeway", "DE", 14, yer="Barcelona", vize=tr, kontrol="2026-10-11")
+    led3["codeway|data engineer"] = eski("Codeway", "Data Engineer", 15, yer="Barcelona", vize=tr, kontrol="2026-10-01")
+    cevap[G("codeway", 15)] = (jobboard.ACIK, "Data Engineer", "Barcelona", "2026-10-09")
     dogrula_ilanlar(st3, [], dogrula, muh, "2026-10-11")
     assert led3["complir|ai engineer"]["kapali"] == "2026-10-11" and not led3["respan|ml"].get("kapali")
+    assert not led3["codeway|de"].get("kapali") and led3["codeway|data engineer"]["kontrol"] == "2026-10-11"
     b4 = build_board(st3, _iso_ms("2026-10-11"), today="2026-10-11")
     assert "Insider" in {v["firma"] for v in b4["ats"]} and "Complir" not in {v["firma"] for v in b4["ats"]}
+    assert f"| Data Engineer (Barcelona) ({tr}) |" in board_markdown(b4, "2026-10-11")
 
     # pano
     b = build_board(st, now, events, {"D1"}, free, "2026-10-04")
